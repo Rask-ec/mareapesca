@@ -1,0 +1,20 @@
+{
+  "name": "MareaPesca — Biobío y Ñuble",
+  "short_name": "MareaPesca",
+  "description": "Estimador offline-first de actividad pesquera (0–100%) para ríos y desembocaduras de Biobío y Ñuble, Chile.",
+  "lang": "es-CL",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#0b2230",
+  "theme_color": "#0b6e87",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
