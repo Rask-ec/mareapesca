@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'mareapesca-shell-v2.0.2';
+const SHELL_CACHE = 'mareapesca-shell-v2.0.3';
 
 const SHELL_ASSETS = [
   './',

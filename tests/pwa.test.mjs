@@ -17,7 +17,7 @@ test('manifest.json es JSON valido (sin BOM) con metadata PWA', () => {
 
 test('sw.js precachea Leaflet local y omite APIs externas y sw.js', () => {
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.match(sw, /mareapesca-shell-v2\.0\.2/);
+  assert.match(sw, /mareapesca-shell-v2\.0\.3/);
   assert.match(sw, /\.\/vendor\/leaflet\/leaflet\.js/);
   assert.match(sw, /\.\/vendor\/leaflet\/leaflet\.css/);
   assert.match(sw, /api\.open-meteo\.com/);
