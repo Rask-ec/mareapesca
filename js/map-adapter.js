@@ -46,10 +46,10 @@ export function createMapAdapter(containerEl, options = {}) {
     }
     tempMarker = lib.circleMarker([lat, lng], {
       radius: 9,
-      color: '#b91c1c',
+      color: '#1d2c36',
       weight: 3,
-      fillColor: '#f59e0b',
-      fillOpacity: 0.9
+      fillColor: '#b44c18',
+      fillOpacity: 0.95
     });
     if (typeof tempMarker.bindPopup === 'function') {
       tempMarker.bindPopup(buildPopupNode({ name: 'Punto seleccionado', regime: 'inland', lat, lng }));
@@ -60,7 +60,7 @@ export function createMapAdapter(containerEl, options = {}) {
   function init(config = {}) {
     const center = Array.isArray(config.center) ? config.center : [-36.95, -72.8];
     const zoom = Number.isFinite(config.zoom) ? config.zoom : 9;
-    updateFallbackCoords(center[0], center[1], 'Sin conexión para mosaicos: puedes copiar las coordenadas o abrir Google Maps.');
+    updateFallbackCoords(center[0], center[1], 'Sin mapa visual: usa Cómo llegar o el pin GPS.');
 
     const lib = globalThis.L;
     if (!lib || !containerEl) {
@@ -78,7 +78,10 @@ export function createMapAdapter(containerEl, options = {}) {
       if (tiles && typeof tiles.on === 'function') {
         tiles.on('tileerror', () => {
           tileErrors += 1;
-          if (tileErrors >= 3) showFallback(true);
+          if (tileErrors >= 2) {
+            if (fallbackMsgEl) fallbackMsgEl.textContent = 'Sin mapa visual (señal débil): usa Cómo llegar o copia las coordenadas.';
+            showFallback(true);
+          }
         });
         tiles.on('tileload', () => {
           tileErrors = 0;
@@ -96,7 +99,10 @@ export function createMapAdapter(containerEl, options = {}) {
           if (pickCallback) pickCallback({ lat, lng });
         });
       }
+    } else if (typeof map.invalidateSize === 'function') {
+      map.invalidateSize();
     }
+
     showFallback(typeof navigator !== 'undefined' && navigator.onLine === false);
     return true;
   }
@@ -111,10 +117,10 @@ export function createMapAdapter(containerEl, options = {}) {
       const isActive = item.id === activeId;
       const marker = lib.circleMarker([item.lat, item.lng], {
         radius: isActive ? 10 : 7,
-        color: isActive ? '#0b2230' : '#0b6e87',
+        color: isActive ? '#1d2c36' : '#365163',
         weight: isActive ? 3 : 2,
-        fillColor: item.regime === 'estuary' ? '#0b6e87' : '#0f766e',
-        fillOpacity: 0.9
+        fillColor: isActive ? '#b44c18' : item.regime === 'estuary' ? '#365163' : '#1c6b52',
+        fillOpacity: 0.92
       });
       if (typeof marker.bindPopup === 'function') {
         marker.bindPopup(buildPopupNode(item));
@@ -130,8 +136,9 @@ export function createMapAdapter(containerEl, options = {}) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     updateFallbackCoords(lat, lng, focusOpts.message || 'Coordenadas del sector activo.');
     if (focusOpts.temporary) placeTemporaryMarker(lat, lng);
-    if (map && typeof map.setView === 'function') {
-      map.setView([lat, lng], focusOpts.zoom || 12);
+    if (map) {
+      if (focusOpts.invalidate && typeof map.invalidateSize === 'function') map.invalidateSize();
+      if (typeof map.setView === 'function') map.setView([lat, lng], focusOpts.zoom || 12);
     }
   }
 

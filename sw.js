@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'mareapesca-shell-v2.0.3';
+const SHELL_CACHE = 'mareapesca-shell-v2.1.2';
 
 const SHELL_ASSETS = [
   './',
@@ -11,9 +11,18 @@ const SHELL_ASSETS = [
   './js/chart.js',
   './js/services.js',
   './js/map-adapter.js',
+  './js/species-icons.js',
+  './js/knots-data.js',
+  './js/logbook.js',
+  './js/species-ranker.js',
+  './js/resilience.js',
   './js/app.js',
   './vendor/leaflet/leaflet.js',
-  './vendor/leaflet/leaflet.css'
+  './vendor/leaflet/leaflet.css',
+  './assets/knots/rapala.jpg',
+  './assets/knots/palomar.jpg',
+  './assets/knots/clinch.jpg',
+  './assets/knots/uni-doble.jpg'
 ];
 
 self.addEventListener('install', (event) => {

@@ -117,6 +117,7 @@ export async function fetchWeatherWithFallback(location, options = {}) {
 
   if (typeof fetchFn === 'function') {
     const controller = new AbortController();
+    if (options.signal) { if (options.signal.aborted) controller.abort(); else options.signal.addEventListener('abort', () => controller.abort(), { once: true }); }
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetchFn(buildOpenMeteoUrl(location.lat, location.lng), { signal: controller.signal });

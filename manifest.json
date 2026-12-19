@@ -1,14 +1,13 @@
 {
-  "name": "MareaPesca — Biobío y Ñuble",
+  "name": "MareaPesca — Ríos de Biobío y Ñuble",
   "short_name": "MareaPesca",
-  "description": "Estimador offline-first de actividad pesquera (0–100%) para ríos y desembocaduras de Biobío y Ñuble, Chile.",
+  "description": "Actividad pesquera, mareas, clima, especies, nudos y bitácora offline para Biobío y Ñuble.",
   "lang": "es-CL",
-  "start_url": "./index.html",
+  "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait-primary",
-  "background_color": "#0b2230",
-  "theme_color": "#0b6e87",
+  "background_color": "#e6ecef",
+  "theme_color": "#1d2c36",
   "icons": [
     {
       "src": "./icon.svg",

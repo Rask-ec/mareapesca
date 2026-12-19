@@ -1,628 +1,983 @@
-import { RIVERS, getSpeciesForLocation } from './rivers-data.js';
-import {
-  getChileDayKey,
-  getChileOffsetHours,
-  shiftDayKey,
-  buildDaySeries,
-  buildFiveDayForecast
-} from './engine.js';
+import { RIVERS, SPECIES, getSpeciesForLocation } from './rivers-data.js';
+import { getChileDayKey, getChileOffsetHours, shiftDayKey, buildDaySeries, buildFiveDayForecast } from './engine.js';
 import { createActivityChart } from './chart.js';
 import {
-  normalizeManualConditions,
-  fetchWeatherWithFallback,
-  parseLocationInput,
-  findNearestLocation,
-  loadFavorites,
-  saveFavorite,
-  removeFavorite
+  normalizeManualConditions, loadWeatherCache, fetchWeatherWithFallback,
+  parseLocationInput, findNearestLocation, loadFavorites, saveFavorite, removeFavorite
 } from './services.js';
 import { createMapAdapter } from './map-adapter.js';
+import { createSpeciesSvg } from './species-icons.js';
+import { KNOTS } from './knots-data.js';
+import { loadLogEntries, addLogEntry, removeLogEntry, exportLogCsv, exportLogJson, importLogJson } from './logbook.js';
+import { computeSunTimes, computePressureTrend, rankSpeciesForSlot } from './species-ranker.js';
+import {
+  createFetchCoordinator, loadSessionState, saveSessionState,
+  prefetchSectors, formatFreshness, createTwoStepConfirm
+} from './resilience.js';
 
 const CONTRAST_KEY = 'mareapesca_contrast_v2';
+const $ = (id) => document.getElementById(id);
+
+function el(tag, cls = '', text = '') {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== '') n.textContent = String(text);
+  return n;
+}
+
+const btnMenu = $('btn-menu');
+const btnCloseSidebar = $('btn-close-sidebar');
+const sidebar = $('sidebar');
+const sidebarBackdrop = $('sidebar-backdrop');
+const btnContrast = $('btn-contrast');
+const updateBanner = $('update-banner');
+const btnSwUpdate = $('btn-sw-update');
+const statusBanner = $('status-banner');
+const statusText = $('status-text');
+const btnPrefetch = $('btn-prefetch');
+const locationSelect = $('location-select');
+const btnGps = $('btn-gps');
+const btnMapToggle = $('btn-map-toggle');
+const btnFavToggle = $('btn-fav-toggle');
+const customRegimeWrap = $('custom-regime-wrap');
+const customRegime = $('custom-regime');
+const sectorMeta = $('sector-meta');
+const quickGmapsLink = $('quick-gmaps-link');
+const mapPanel = $('map-panel');
+const mapContainer = $('map-container');
+const mapFallback = $('map-fallback');
+const mapFallbackMsg = $('map-fallback-msg');
+const mapCoords = $('map-coords');
+const btnCopyCoords = $('btn-copy-coords');
+const mapGmapsLink = $('map-gmaps-link');
+const btnDayPrev = $('btn-day-prev');
+const btnDayNext = $('btn-day-next');
+const btnDayToday = $('btn-day-today');
+const dayLabel = $('day-label');
+const scoreValue = $('score-value');
+const scoreBadge = $('score-badge');
+const slotTimeLabel = $('slot-time-label');
+const slotSummary = $('slot-summary');
+const sunPressureChips = $('sun-pressure-chips');
+const warningsList = $('warnings-list');
+const activityChart = $('activity-chart');
+const timeSlider = $('time-slider');
+const windowsList = $('windows-list');
+const tideOverrideWrap = $('tide-override-wrap');
+const tideOverride = $('tide-override');
+const factorsList = $('factors-list');
+const speciesContextChips = $('species-context-chips');
+const speciesFloodNote = $('species-flood-note');
+const speciesListEl = $('species-list');
+const forecastGrid = $('forecast-grid');
+const mTemp = $('m-temp');
+const mWind = $('m-wind');
+const mPressure = $('m-pressure');
+const mClouds = $('m-clouds');
+const mRain24 = $('m-rain24');
+const mRain72 = $('m-rain72');
+const mTurbidity = $('m-turbidity');
+const btnManualApply = $('btn-manual-apply');
+const btnManualClear = $('btn-manual-clear');
+const importInput = $('import-input');
+const btnImport = $('btn-import');
+const importMsg = $('import-msg');
+const favoritesList = $('favorites-list');
+const knotTabs = $('knot-tabs');
+const knotDetail = $('knot-detail');
+const logForm = $('log-form');
+const logDate = $('log-date');
+const logTime = $('log-time');
+const logPlace = $('log-place');
+const logSpecies = $('log-species');
+const logCount = $('log-count');
+const logLure = $('log-lure');
+const logTurbidity = $('log-turbidity');
+const logScore = $('log-score');
+const logNotes = $('log-notes');
+const logFeedback = $('log-feedback');
+const btnLogCsv = $('btn-log-csv');
+const btnLogJson = $('btn-log-json');
+const btnLogImport = $('btn-log-import');
+const logImportFile = $('log-import-file');
+const logList = $('log-list');
+const speciesDatalist = $('species-datalist');
+
+const todayKey = getChileDayKey(new Date());
+const fetchCoord = createFetchCoordinator();
+const confirmDelete = createTwoStepConfirm(3000);
 
 const state = {
-  todayKey: getChileDayKey(),
-  dayOffset: 0,
-  slotIndex: 28,
-  activeLocation: RIVERS[1],
-  customLocation: null,
+  location: RIVERS.find((r) => r.id === 'biobio-gomero') || RIVERS[1] || RIVERS[0],
   favorites: loadFavorites(),
+  dayKey: todayKey,
+  tzOffset: getChileOffsetHours(todayKey),
+  slotIndex: 0,
   hourlyRows: [],
-  meteoSource: 'loading',
+  weatherSource: 'manual',
+  fetchedAt: null,
+  manual: normalizeManualConditions(),
+  manualActive: false,
   tideOverride: 'auto',
-  useManualOnly: false,
-  manual: normalizeManualConditions({}),
   daySeries: null,
+  fiveDay: [],
+  sunTimes: null,
+  activeTab: 'fishing',
+  activeKnotId: 'rapala',
+  activeKnotStep: 0,
+  showAllKnotSteps: false,
+  mapOpen: false,
   waitingWorker: null
 };
 
-const dom = {
-  btnContrast: document.getElementById('btn-contrast'),
-  updateBanner: document.getElementById('update-banner'),
-  btnUpdateSw: document.getElementById('btn-update-sw'),
-  btnDismissSw: document.getElementById('btn-dismiss-sw'),
-  statusBanner: document.getElementById('status-banner'),
-  locationSelect: document.getElementById('location-select'),
-  btnFavToggle: document.getElementById('btn-fav-toggle'),
-  btnGps: document.getElementById('btn-gps'),
-  btnRefreshMeteo: document.getElementById('btn-refresh-meteo'),
-  customRegimeWrap: document.getElementById('custom-regime-wrap'),
-  customRegimeSelect: document.getElementById('custom-regime-select'),
-  locationMeta: document.getElementById('location-meta'),
-  meteoSourceLabel: document.getElementById('meteo-source-label'),
-  importForm: document.getElementById('import-form'),
-  importInput: document.getElementById('import-input'),
-  importMsg: document.getElementById('import-msg'),
-  favList: document.getElementById('fav-list'),
-  btnPrevDay: document.getElementById('btn-prev-day'),
-  btnNextDay: document.getElementById('btn-next-day'),
-  btnToday: document.getElementById('btn-today'),
-  dayLabel: document.getElementById('day-label'),
-  scoreValue: document.getElementById('score-value'),
-  scoreBadge: document.getElementById('score-badge'),
-  slotTime: document.getElementById('slot-time'),
-  tideStatus: document.getElementById('tide-status'),
-  riverStatus: document.getElementById('river-status'),
-  tideOverrideWrap: document.getElementById('tide-override-wrap'),
-  tideOverrideSelect: document.getElementById('tide-override-select'),
-  shoaNote: document.getElementById('shoa-note'),
-  warningsList: document.getElementById('warnings-list'),
-  chartSvg: document.getElementById('activity-chart'),
-  slotSlider: document.getElementById('slot-slider'),
-  windowsList: document.getElementById('windows-list'),
-  factorsList: document.getElementById('factors-list'),
-  mapContainer: document.getElementById('map-container'),
-  mapFallback: document.getElementById('map-fallback'),
-  mapCoords: document.getElementById('map-coords'),
-  btnCopyCoords: document.getElementById('btn-copy-coords'),
-  mapGmapsLink: document.getElementById('map-gmaps-link'),
-  manualForm: document.getElementById('manual-form'),
-  manualWind: document.getElementById('manual-wind'),
-  manualPressure: document.getElementById('manual-pressure'),
-  manualCloud: document.getElementById('manual-cloud'),
-  manualTemp: document.getElementById('manual-temp'),
-  manualRain24: document.getElementById('manual-rain24'),
-  manualRain72: document.getElementById('manual-rain72'),
-  manualTurbidity: document.getElementById('manual-turbidity'),
-  btnManualClear: document.getElementById('btn-manual-clear'),
-  manualNote: document.getElementById('manual-note'),
-  forecastList: document.getElementById('forecast-list'),
-  speciesList: document.getElementById('species-list')
-};
+let chart = null;
+let mapAdapter = null;
+let speciesTimer = null;
 
-const factorNodes = [];
-
-const chart = createActivityChart(dom.chartSvg, (idx) => {
-  state.slotIndex = idx;
-  dom.slotSlider.value = String(idx);
-  updateActiveSlotUI();
-});
-
-const mapAdapter = createMapAdapter(dom.mapContainer, {
-  fallbackEl: dom.mapFallback,
-  coordsEl: dom.mapCoords,
-  gmapsLinkEl: dom.mapGmapsLink,
-  onMarkerSelect: (item) => {
-    selectLocation(item);
-  }
-});
-
-function currentDayKey() {
-  return shiftDayKey(state.todayKey, state.dayOffset);
+function getAllLocations() {
+  const byId = new Map();
+  for (const r of RIVERS) byId.set(r.id, r);
+  for (const f of state.favorites) byId.set(f.id, f);
+  return [...byId.values()];
 }
 
-function getAllSelectableLocations() {
-  const list = [...RIVERS, ...state.favorites];
-  if (state.customLocation) list.push(state.customLocation);
-  return list;
+function isFavorite(id) {
+  return state.favorites.some((f) => f.id === id);
 }
 
-function buildFactorPool() {
-  dom.factorsList.replaceChildren();
-  factorNodes.length = 0;
-  for (let i = 0; i < 5; i += 1) {
-    const row = document.createElement('div');
-    row.className = 'factor-row';
-    const head = document.createElement('div');
-    head.className = 'factor-head';
-    const title = document.createElement('span');
-    const detail = document.createElement('strong');
-    head.append(title, detail);
-    const track = document.createElement('div');
-    track.className = 'factor-track';
-    const fill = document.createElement('div');
-    fill.className = 'factor-fill';
-    track.appendChild(fill);
-    row.append(head, track);
-    dom.factorsList.appendChild(row);
-    factorNodes.push({ title, detail, fill });
-  }
+function isCustomLocation(loc) {
+  return Boolean(loc && String(loc.id || '').startsWith('custom-'));
 }
 
-function rebuildLocationSelect() {
-  const groups = [];
-  const biobio = document.createElement('optgroup');
-  biobio.label = 'Región del Biobío';
-  const nuble = document.createElement('optgroup');
-  nuble.label = 'Región de Ñuble';
+function setStatus(kind, text) {
+  statusBanner.dataset.state = kind;
+  statusText.textContent = text;
+}
 
-  for (const r of RIVERS) {
-    const opt = document.createElement('option');
-    opt.value = r.id;
-    opt.textContent = r.name;
-    if (r.region === 'Ñuble') nuble.appendChild(opt);
-    else biobio.appendChild(opt);
+function setContrast(isHigh) {
+  document.documentElement.dataset.contrast = isHigh ? 'high' : 'normal';
+  btnContrast.setAttribute('aria-pressed', String(isHigh));
+  try { localStorage.setItem(CONTRAST_KEY, isHigh ? 'high' : 'normal'); } catch { /* noop */ }
+  if (chart && state.daySeries) chart.renderCurve(state.daySeries, state.slotIndex);
+}
+
+function openSidebar(open) {
+  sidebar.classList.toggle('is-open', open);
+  sidebarBackdrop.hidden = !open;
+  btnMenu.setAttribute('aria-expanded', String(open));
+}
+
+function switchTab(tabId) {
+  const valid = ['fishing', 'knots', 'logbook'].includes(tabId) ? tabId : 'fishing';
+  state.activeTab = valid;
+  for (const id of ['fishing', 'knots', 'logbook']) {
+    const panel = $(`tab-${id}`);
+    if (panel) panel.hidden = id !== valid;
   }
-  groups.push(biobio, nuble);
+  for (const btn of document.querySelectorAll('.nav-btn')) {
+    if (btn.dataset.tab === valid) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  }
+  saveSessionState({ activeTab: valid });
+  openSidebar(false);
+  if (valid === 'knots') renderKnots();
+  if (valid === 'logbook') { prefillLogbook(); renderLogbook(); }
+}
 
-  if (state.favorites.length > 0) {
-    const favGroup = document.createElement('optgroup');
-    favGroup.label = 'Favoritos';
-    for (const f of state.favorites) {
+function syncLocationSelect() {
+  locationSelect.replaceChildren();
+  const groups = [
+    { label: 'Sectores Biobío y Ñuble', items: RIVERS },
+    ...(state.favorites.length > 0 ? [{ label: 'Favoritos guardados', items: state.favorites }] : [])
+  ];
+  for (const g of groups) {
+    const og = document.createElement('optgroup');
+    og.label = g.label;
+    for (const item of g.items) {
       const opt = document.createElement('option');
-      opt.value = f.id;
-      opt.textContent = f.name;
-      favGroup.appendChild(opt);
+      opt.value = item.id;
+      opt.textContent = `${item.name} (${item.region || 'Personalizado'})`;
+      og.appendChild(opt);
     }
-    groups.push(favGroup);
+    locationSelect.appendChild(og);
   }
-
-  if (state.customLocation) {
-    const customGroup = document.createElement('optgroup');
-    customGroup.label = 'Punto actual';
+  if (isCustomLocation(state.location) && !isFavorite(state.location.id)) {
     const opt = document.createElement('option');
-    opt.value = state.customLocation.id;
-    opt.textContent = state.customLocation.name;
-    customGroup.appendChild(opt);
-    groups.push(customGroup);
+    opt.value = state.location.id;
+    opt.textContent = `${state.location.name} (Personalizado)`;
+    locationSelect.appendChild(opt);
   }
-
-  dom.locationSelect.replaceChildren(...groups);
-  dom.locationSelect.value = state.activeLocation.id;
+  locationSelect.value = state.location.id;
 }
 
-function renderFavoritesList() {
-  dom.favList.replaceChildren();
+function syncFavButton() {
+  const saved = isFavorite(state.location.id);
+  btnFavToggle.textContent = saved ? 'Guardado' : 'Favorito';
+  btnFavToggle.classList.toggle('btn-accent', saved);
+}
+
+function syncMapQuickLinks(loc) {
+  const q = `${Number(loc.lat).toFixed(5)},${Number(loc.lng).toFixed(5)}`;
+  const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
+  quickGmapsLink.href = url;
+  mapGmapsLink.href = url;
+  mapCoords.textContent = `${Number(loc.lat).toFixed(5)}, ${Number(loc.lng).toFixed(5)}`;
+  const regimeLabel = loc.regime === 'estuary' ? 'Estuario (con marea)' : 'Río interior';
+  sectorMeta.textContent = `${regimeLabel} · ${loc.commune || loc.region || 'Biobío / Ñuble'}`;
+}
+
+function toggleMap(forceOpen) {
+  const next = typeof forceOpen === 'boolean' ? forceOpen : !state.mapOpen;
+  state.mapOpen = next;
+  mapPanel.hidden = !next;
+  btnMapToggle.setAttribute('aria-expanded', String(next));
+  btnMapToggle.textContent = next ? 'Ocultar mapa' : 'Ver mapa';
+  if (next && mapAdapter) {
+    const loc = state.location;
+    mapAdapter.init({ center: [loc.lat, loc.lng], zoom: 12 });
+    mapAdapter.setMarkers(getAllLocations(), loc.id);
+    mapAdapter.focusPoint(loc.lat, loc.lng, { zoom: 12, invalidate: true, temporary: isCustomLocation(loc) });
+  }
+}
+
+function getCurrentChileSlot(dayKey, tzOffset) {
+  if (dayKey !== getChileDayKey(new Date())) return 28;
+  const now = new Date();
+  const localMs = now.getTime() + tzOffset * 3600000;
+  const d = new Date(localMs);
+  return Math.max(0, Math.min(95, d.getUTCHours() * 4 + Math.floor(d.getUTCMinutes() / 15)));
+}
+
+function formatDayHeading(dayKey) {
+  const d = new Date(`${dayKey}T12:00:00Z`);
+  const fmt = new Intl.DateTimeFormat('es-CL', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(d);
+  const diff = Math.round((Date.parse(`${dayKey}T00:00:00Z`) - Date.parse(`${todayKey}T00:00:00Z`)) / 86400000);
+  if (diff === 0) return `Hoy · ${fmt}`;
+  if (diff === 1) return `Mañana · ${fmt}`;
+  if (diff === -1) return `Ayer · ${fmt}`;
+  return fmt;
+}
+
+function badgeClassForLabel(lbl) {
+  if (lbl === 'Óptima') return 'badge badge-optima';
+  if (lbl === 'Media') return 'badge badge-media';
+  return 'badge badge-baja';
+}
+
+function findPressureTrend(utcMs) {
+  if (state.manualActive || state.hourlyRows.length < 4) return computePressureTrend([], -1);
+  let bestIdx = 0;
+  let bestDiff = Infinity;
+  for (let i = 0; i < state.hourlyRows.length; i += 1) {
+    const diff = Math.abs(state.hourlyRows[i].timeMs - utcMs);
+    if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
+  }
+  return computePressureTrend(state.hourlyRows.map((r) => r.pressureHpa), bestIdx);
+}
+
+function rebuildDay(keepSlot = false) {
+  state.tzOffset = getChileOffsetHours(state.dayKey);
+  const rows = state.manualActive ? [] : state.hourlyRows;
+  const override = state.location.regime === 'estuary' ? state.tideOverride : 'auto';
+  state.daySeries = buildDaySeries(state.dayKey, state.tzOffset, state.location, rows, state.manual, override);
+  state.fiveDay = buildFiveDayForecast(todayKey, getChileOffsetHours(todayKey), state.location, rows, state.manual, override);
+  state.sunTimes = computeSunTimes(state.location.lat, state.location.lng, new Date(`${state.dayKey}T12:00:00Z`), state.tzOffset);
+
+  if (!keepSlot) state.slotIndex = getCurrentChileSlot(state.dayKey, state.tzOffset);
+  timeSlider.value = String(state.slotIndex);
+
+  const dayDiff = Math.round((Date.parse(`${state.dayKey}T00:00:00Z`) - Date.parse(`${todayKey}T00:00:00Z`)) / 86400000);
+  btnDayPrev.disabled = dayDiff <= -2;
+  btnDayNext.disabled = dayDiff >= 13;
+  btnDayToday.hidden = dayDiff === 0;
+  dayLabel.textContent = formatDayHeading(state.dayKey);
+
+  tideOverrideWrap.hidden = state.location.regime !== 'estuary';
+  if (chart) chart.renderCurve(state.daySeries, state.slotIndex);
+
+  windowsList.replaceChildren();
+  const wins = state.daySeries.optimalWindows || [];
+  if (wins.length === 0) {
+    windowsList.appendChild(el('span', 'meta-text', 'Sin ventanas ≥ 68% hoy.'));
+  } else {
+    for (const w of wins) {
+      windowsList.appendChild(el('span', 'pill', `${w.startLabel}–${w.endLabel}`));
+    }
+  }
+
+  renderForecast(state.fiveDay);
+  renderSlot(state.slotIndex, true);
+}
+
+function renderSlot(slotIdx, immediateSpecies = false) {
+  if (!state.daySeries || !state.daySeries.slots.length) return;
+  const idx = Math.max(0, Math.min(state.daySeries.slots.length - 1, Math.round(slotIdx)));
+  state.slotIndex = idx;
+  const slot = state.daySeries.slots[idx];
+  const trend = findPressureTrend(slot.utcMs);
+
+  scoreValue.textContent = String(slot.score);
+  scoreBadge.textContent = slot.label;
+  scoreBadge.className = badgeClassForLabel(slot.label);
+  slotTimeLabel.textContent = slot.timeLabel;
+
+  const regTxt = slot.regime === 'estuary'
+    ? `Estuario · marea ${slot.tide?.phase || 'ref.'} (${slot.tide?.heightM ?? '--'} m)`
+    : 'Río interior';
+  const r24 = slot.riverState?.rain24h ?? 0;
+  const r72 = slot.riverState?.rain72h ?? 0;
+  const turb = String(slot.riverState?.turbidity || 'clara').replace('-', ' ');
+  slotSummary.textContent = `${regTxt} · Lluvia 24/72 h: ${r24}/${r72} mm · agua ${turb}`;
+
+  sunPressureChips.replaceChildren(
+    el('span', 'chip', `Alba ${state.sunTimes?.sunriseLabel || '--:--'}`),
+    el('span', 'chip', `Ocaso ${state.sunTimes?.sunsetLabel || '--:--'}`),
+    el('span', 'chip', `${Math.round(slot.conditions.tempC)} °C · ${Math.round(slot.conditions.windKmh)} km/h`),
+    el('span', 'chip', trend.label)
+  );
+
+  const warns = [...(slot.warnings || []), ...(slot.riverState?.warnings || [])];
+  warningsList.replaceChildren();
+  warningsList.hidden = warns.length === 0;
+  for (const w of [...new Set(warns)]) warningsList.appendChild(el('li', '', w));
+
+  factorsList.replaceChildren();
+  for (const f of slot.factors || []) {
+    const row = el('div');
+    const head = el('div', 'factor-head');
+    head.appendChild(el('strong', '', f.label));
+    head.appendChild(el('span', 'meta-text', `${f.detail} (${f.score}%)`));
+    const track = el('div', 'factor-track');
+    const fill = el('div', 'factor-fill');
+    fill.style.width = `${Math.max(4, Math.min(100, f.score))}%`;
+    track.appendChild(fill);
+    row.appendChild(head);
+    row.appendChild(track);
+    factorsList.appendChild(row);
+  }
+
+  if (speciesTimer) clearTimeout(speciesTimer);
+  if (immediateSpecies) renderSpecies(slot, trend);
+  else speciesTimer = setTimeout(() => renderSpecies(slot, trend), 110);
+}
+
+function renderSpecies(slot, trend) {
+  const baseSpecies = getSpeciesForLocation(state.location);
+  const res = rankSpeciesForSlot(baseSpecies, {
+    tempC: slot.conditions.tempC,
+    turbidity: slot.riverState?.turbidity || slot.conditions.turbidity,
+    riverStatus: slot.riverState?.status || 'normal',
+    localHour: slot.slotIndex / 4,
+    cloudCoverPct: slot.conditions.cloudCoverPct,
+    sunriseHour: state.sunTimes?.sunriseHour,
+    sunsetHour: state.sunTimes?.sunsetHour,
+    regime: slot.regime,
+    tidePhase: slot.tide?.phase || '',
+    pressureTrend: trend
+  });
+
+  speciesContextChips.replaceChildren(
+    el('span', 'chip', `${Math.round(slot.conditions.tempC)} °C aire`),
+    el('span', 'chip', res.turbidityLabel),
+    el('span', 'chip', slot.timeLabel),
+    el('span', 'chip', slot.regime === 'estuary' ? 'Estuario' : 'Río interior')
+  );
+
+  speciesFloodNote.hidden = !res.isFlood;
+  speciesFloodNote.textContent = res.floodWarning;
+  speciesListEl.replaceChildren();
+
+  for (const sp of res.items) {
+    const li = el('li', `species-card affinity-${sp.affinityLevel}`);
+    const top = el('div', 'species-top');
+    const artBox = el('div', 'species-art-box');
+    artBox.appendChild(createSpeciesSvg(sp.id));
+
+    const info = el('div', 'species-info');
+    const head = el('div', 'species-head-line');
+    head.appendChild(el('span', 'species-name', sp.name));
+    const bCls = sp.affinityLevel === 'high' ? 'badge badge-optima' : sp.affinityLevel === 'medium' ? 'badge badge-media' : 'badge badge-baja';
+    head.appendChild(el('span', bCls, sp.affinityLabel));
+    info.appendChild(head);
+    if (sp.scientificName) info.appendChild(el('div', 'species-sci', sp.scientificName));
+    top.appendChild(artBox);
+    top.appendChild(info);
+
+    const reason = el('p', 'meta-text', sp.reason);
+    const lureBox = el('div', 'lure-box');
+    lureBox.appendChild(el('span', 'lure-label', 'Señuelo sugerido:'));
+    lureBox.appendChild(document.createTextNode(sp.lure));
+
+    li.appendChild(top);
+    li.appendChild(reason);
+    li.appendChild(lureBox);
+    speciesListEl.appendChild(li);
+  }
+}
+
+function renderForecast(days) {
+  forecastGrid.replaceChildren();
+  for (const d of days || []) {
+    const btn = el('button', 'forecast-card');
+    btn.type = 'button';
+    if (d.dayKey === state.dayKey) btn.setAttribute('aria-current', 'date');
+    btn.appendChild(el('strong', '', formatDayHeading(d.dayKey)));
+    btn.appendChild(el('span', 'forecast-score', `${d.peakScore}%`));
+    const winTxt = d.bestWindow ? `${d.bestWindow.startLabel}–${d.bestWindow.endLabel}` : 'Sin pico alto';
+    btn.appendChild(el('span', 'meta-text', winTxt));
+    btn.appendChild(el('span', 'meta-text', `Lluvia ${d.rain24h} mm`));
+    btn.addEventListener('click', () => {
+      state.dayKey = d.dayKey;
+      rebuildDay(false);
+    });
+    forecastGrid.appendChild(btn);
+  }
+}
+
+function renderFavorites() {
+  favoritesList.replaceChildren();
   if (state.favorites.length === 0) {
-    const empty = document.createElement('li');
-    empty.className = 'meta-text';
-    empty.textContent = 'Aún no has guardado favoritos.';
-    dom.favList.appendChild(empty);
+    favoritesList.appendChild(el('li', 'meta-text', 'Aún no tienes sectores guardados.'));
     return;
   }
   for (const fav of state.favorites) {
-    const li = document.createElement('li');
-    li.className = 'fav-item';
-    const btnLoad = document.createElement('button');
-    btnLoad.type = 'button';
-    btnLoad.className = 'fav-item-name';
-    btnLoad.textContent = `${fav.name} (${fav.regime === 'estuary' ? 'Estuario' : 'Interior'})`;
-    btnLoad.addEventListener('click', () => selectLocation(fav));
+    const li = el('li', 'fav-item');
+    const openBtn = el('button', 'fav-item-name', `${fav.name} (${fav.regime === 'estuary' ? 'Estuario' : 'Río'})`);
+    openBtn.type = 'button';
+    openBtn.addEventListener('click', () => selectLocation(fav));
 
-    const btnDel = document.createElement('button');
-    btnDel.type = 'button';
-    btnDel.className = 'btn btn-outline';
-    btnDel.textContent = 'Quitar';
-    btnDel.addEventListener('click', () => {
+    const delBtn = el('button', 'btn btn-outline', 'Quitar');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => {
+      const key = `fav:${fav.id}`;
+      if (!confirmDelete.tap(key)) {
+        delBtn.textContent = '¿Confirmar?';
+        delBtn.classList.add('btn-danger-confirm');
+        setTimeout(() => {
+          if (!confirmDelete.isArmed(key)) {
+            delBtn.textContent = 'Quitar';
+            delBtn.classList.remove('btn-danger-confirm');
+          }
+        }, 3100);
+        return;
+      }
       state.favorites = removeFavorite(fav.id);
-      if (state.activeLocation.id === fav.id) state.activeLocation = RIVERS[1];
-      rebuildLocationSelect();
-      renderFavoritesList();
-      updateFavButton();
-      mapAdapter.setMarkers(getAllSelectableLocations(), state.activeLocation.id);
+      syncLocationSelect();
+      syncFavButton();
+      renderFavorites();
     });
 
-    li.append(btnLoad, btnDel);
-    dom.favList.appendChild(li);
+    li.appendChild(openBtn);
+    li.appendChild(delBtn);
+    favoritesList.appendChild(li);
   }
 }
 
-function updateFavButton() {
-  const isFav = state.favorites.some((f) => f.id === state.activeLocation.id);
-  dom.btnFavToggle.setAttribute('aria-pressed', String(isFav));
-  dom.btnFavToggle.textContent = isFav ? 'Guardado' : 'Guardar';
-}
-function renderSpecies() {
-  dom.speciesList.replaceChildren();
-  const list = getSpeciesForLocation(state.activeLocation);
-  for (const s of list) {
-    const li = document.createElement('li');
-    li.className = 'species-item';
-    const title = document.createElement('strong');
-    title.textContent = s.name;
-    const sci = document.createElement('div');
-    sci.className = 'species-sci';
-    sci.textContent = s.scientificName;
-    const tip = document.createElement('p');
-    tip.className = 'meta-text';
-    tip.textContent = s.tip;
-    li.append(title, sci, tip);
-    dom.speciesList.appendChild(li);
-  }
-}
-
-function updateStatusBanner() {
-  if (state.useManualOnly) {
-    dom.statusBanner.textContent = 'Modo respaldo manual activo: usando tus parámetros ingresados.';
-  } else if (state.meteoSource === 'api') {
-    dom.statusBanner.textContent = 'Pronóstico Open-Meteo actualizado y guardado para uso offline.';
-  } else if (state.meteoSource === 'cache') {
-    dom.statusBanner.textContent = 'Sin señal o API no disponible: mostrando último pronóstico guardado.';
-  } else {
-    dom.statusBanner.textContent = 'Sin datos de API ni caché: activa y ajusta el Modo respaldo manual.';
-  }
-  dom.meteoSourceLabel.textContent = `Fuente climática: ${state.useManualOnly ? 'manual' : state.meteoSource}`;
-}
-
-function updateActiveSlotUI() {
-  const slot = state.daySeries?.slots?.[state.slotIndex];
-  if (!slot) return;
-
-  dom.scoreValue.textContent = String(slot.score);
-  dom.scoreBadge.textContent = slot.label;
-  dom.scoreBadge.className = `badge ${slot.score >= 68 ? 'badge-optima' : slot.score >= 40 ? 'badge-media' : 'badge-baja'}`;
-  dom.slotTime.textContent = slot.timeLabel;
-
-  if (slot.regime === 'estuary' && slot.tide) {
-    dom.tideStatus.textContent = `Marea: ${slot.tide.phase} (${slot.tide.heightM} m${slot.tide.overridden ? ', manual' : ', ref.'})`;
-  } else {
-    dom.tideStatus.textContent = 'Río interior sin marea (regulado por caudal, luz y presión).';
-  }
-  dom.riverStatus.textContent = `Estado fluvial: ${slot.riverState.status} · Lluvia 24/72 h: ${slot.riverState.rain24h}/${slot.riverState.rain72h} mm · ${slot.riverState.turbidity}`;
-
-  dom.warningsList.replaceChildren();
-  for (const w of slot.warnings) {
-    const li = document.createElement('li');
-    li.textContent = w;
-    dom.warningsList.appendChild(li);
-  }
-
-  for (let i = 0; i < factorNodes.length; i += 1) {
-    const f = slot.factors[i];
-    if (!f) continue;
-    factorNodes[i].title.textContent = f.label;
-    factorNodes[i].detail.textContent = `${f.score}% · ${f.detail}`;
-    factorNodes[i].fill.style.width = `${f.score}%`;
-  }
-
-  chart.setActiveSlot(state.slotIndex);
-}
-
-function renderWindows() {
-  dom.windowsList.replaceChildren();
-  const wins = state.daySeries?.optimalWindows || [];
-  if (wins.length === 0) {
-    const span = document.createElement('span');
-    span.className = 'meta-text';
-    span.textContent = 'Sin tramos ≥ 68% para este día.';
-    dom.windowsList.appendChild(span);
-    return;
-  }
-  for (const w of wins) {
-    const pill = document.createElement('span');
-    pill.className = 'pill';
-    pill.textContent = `${w.startLabel}–${w.endLabel} (máx. ${w.peakScore}%)`;
-    dom.windowsList.appendChild(pill);
-  }
-}
-
-function formatDayDisplay(dayKey) {
-  const [y, m, d] = dayKey.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
-  const label = new Intl.DateTimeFormat('es-CL', {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'short',
-    timeZone: 'America/Santiago'
-  }).format(dt);
-  return dayKey === state.todayKey ? `Hoy · ${label}` : label;
-}
-
-function renderForecast() {
-  dom.forecastList.replaceChildren();
-  const rows = state.useManualOnly ? [] : state.hourlyRows;
-  const tzOffset = getChileOffsetHours(state.todayKey);
-  const forecast = buildFiveDayForecast(state.todayKey, tzOffset, state.activeLocation, rows, state.manual, state.tideOverride);
-  forecast.forEach((d, idx) => {
-    const btn = document.createElement('button');
+function renderKnots() {
+  knotTabs.replaceChildren();
+  for (const k of KNOTS) {
+    const btn = el('button', 'knot-pill', k.name.replace('Nudo ', '').replace('Unión ', ''));
     btn.type = 'button';
-    btn.className = 'forecast-card';
-    if (idx === state.dayOffset) btn.setAttribute('aria-current', 'date');
-    const title = document.createElement('div');
-    title.textContent = formatDayDisplay(d.dayKey);
-    const score = document.createElement('div');
-    score.className = 'forecast-score';
-    score.textContent = `${d.peakScore}%`;
-    const meta = document.createElement('div');
-    meta.className = 'meta-text';
-    meta.textContent = d.bestWindow ? `Mejor: ${d.bestWindow.startLabel}` : `Prom. ${d.avgScore}%`;
-    btn.append(title, score, meta);
+    btn.setAttribute('aria-pressed', String(k.id === state.activeKnotId));
     btn.addEventListener('click', () => {
-      state.dayOffset = idx;
-      recomputeDay();
+      state.activeKnotId = k.id;
+      state.activeKnotStep = 0;
+      renderKnots();
     });
-    dom.forecastList.appendChild(btn);
+    knotTabs.appendChild(btn);
+  }
+
+  const active = KNOTS.find((k) => k.id === state.activeKnotId) || KNOTS[0];
+  const stepIdx = Math.max(0, Math.min(active.steps.length - 1, state.activeKnotStep));
+  state.activeKnotStep = stepIdx;
+  const step = active.steps[stepIdx];
+
+  knotDetail.replaceChildren();
+  knotDetail.appendChild(el('h3', '', active.name));
+  knotDetail.appendChild(el('p', 'meta-text', `${active.subtitle}. Ideal para: ${active.bestFor}`));
+
+  const legend = el('div', 'knot-legend');
+  const legMain = el('span', 'knot-legend-item');
+  legMain.appendChild(el('span', 'knot-swatch knot-swatch-main'));
+  legMain.appendChild(document.createTextNode(active.legend.main));
+  const legAcc = el('span', 'knot-legend-item');
+  legAcc.appendChild(el('span', 'knot-swatch knot-swatch-accent'));
+  legAcc.appendChild(document.createTextNode(active.legend.accent));
+  legend.appendChild(legMain);
+  legend.appendChild(legAcc);
+  knotDetail.appendChild(legend);
+
+  const toolbar = el('div', 'knot-toolbar');
+  toolbar.appendChild(el('span', 'knot-counter', state.showAllKnotSteps ? `Lámina completa (${active.steps.length} pasos)` : `Paso ${stepIdx + 1} de ${active.steps.length}`));
+  const toggleBtn = el('button', 'link-btn', state.showAllKnotSteps ? 'Ver paso a paso' : 'Ver lámina completa');
+  toggleBtn.type = 'button';
+  toggleBtn.setAttribute('aria-pressed', String(state.showAllKnotSteps));
+  toggleBtn.addEventListener('click', () => {
+    state.showAllKnotSteps = !state.showAllKnotSteps;
+    renderKnots();
   });
+  toolbar.appendChild(toggleBtn);
+  knotDetail.appendChild(toolbar);
+
+  const stage = el('div', state.showAllKnotSteps ? 'knot-stage is-sheet' : 'knot-stage');
+  stage.dataset.step = String(stepIdx);
+  const img = document.createElement('img');
+  img.src = active.image;
+  img.alt = state.showAllKnotSteps ? `${active.name}: guía completa de 4 pasos` : `${active.name} - ${step.title}`;
+  img.className = 'knot-img';
+  img.width = 960;
+  img.height = 720;
+  img.addEventListener('error', () => {
+    stage.replaceChildren(el('p', 'map-fallback', 'No se encontró la lámina local de este nudo.'));
+  });
+  stage.appendChild(img);
+  knotDetail.appendChild(stage);
+
+  if (state.showAllKnotSteps) {
+    const ol = el('ol', 'knot-sheet-list');
+    for (const st of active.steps) {
+      const li = el('li');
+      li.appendChild(el('strong', '', `${st.title.replace(/^\d+\.\s*/, '')}: `));
+      li.appendChild(document.createTextNode(st.detail));
+      ol.appendChild(li);
+    }
+    knotDetail.appendChild(ol);
+  } else {
+    const cap = el('div', 'knot-caption');
+    cap.appendChild(el('strong', '', step.title));
+    cap.appendChild(el('p', 'meta-text', step.detail));
+    knotDetail.appendChild(cap);
+
+    const nav = el('div', 'knot-nav');
+    const prevBtn = el('button', 'btn btn-outline', '◀ Anterior');
+    prevBtn.type = 'button';
+    prevBtn.disabled = stepIdx === 0;
+    prevBtn.addEventListener('click', () => { state.activeKnotStep = Math.max(0, stepIdx - 1); renderKnots(); });
+
+    const nextBtn = el('button', 'btn btn-primary', stepIdx === active.steps.length - 1 ? 'Reiniciar ↺' : 'Siguiente ▶');
+    nextBtn.type = 'button';
+    nextBtn.addEventListener('click', () => { state.activeKnotStep = stepIdx === active.steps.length - 1 ? 0 : stepIdx + 1; renderKnots(); });
+
+    nav.appendChild(prevBtn);
+    nav.appendChild(nextBtn);
+    knotDetail.appendChild(nav);
+  }
+}
+function prefillLogbook() {
+  const slot = state.daySeries?.slots?.[state.slotIndex];
+  logDate.value = state.dayKey;
+  logTime.value = slot?.timeLabel || '07:00';
+  logPlace.value = state.location.name;
+  logTurbidity.value = slot?.riverState?.turbidity || 'clara';
+  logScore.value = slot ? String(slot.score) : '';
 }
 
-function recomputeDay() {
-  const dayKey = currentDayKey();
-  const tzOffset = getChileOffsetHours(dayKey);
-  const rows = state.useManualOnly ? [] : state.hourlyRows;
-  const isEstuary = state.activeLocation.regime === 'estuary';
-
-  dom.dayLabel.textContent = formatDayDisplay(dayKey);
-  dom.btnPrevDay.disabled = state.dayOffset <= 0;
-  dom.btnNextDay.disabled = state.dayOffset >= 13;
-  dom.tideOverrideWrap.hidden = !isEstuary;
-  dom.shoaNote.hidden = !isEstuary;
-
-  const isCustom = Boolean(state.customLocation && state.activeLocation.id === state.customLocation.id);
-  dom.customRegimeWrap.hidden = !isCustom;
-  if (isCustom) dom.customRegimeSelect.value = state.customLocation.regime;
-
-  dom.locationMeta.textContent = `${state.activeLocation.region} · ${isEstuary ? 'Estuario (con marea)' : 'Río interior (sin marea)'} · ${state.activeLocation.lat.toFixed(4)}, ${state.activeLocation.lng.toFixed(4)}`;
-
-  state.daySeries = buildDaySeries(dayKey, tzOffset, state.activeLocation, rows, state.manual, state.tideOverride);
-  chart.renderCurve(state.daySeries, state.slotIndex);
-  renderWindows();
-  updateActiveSlotUI();
-  renderForecast();
-  updateStatusBanner();
-}
-
-async function refreshMeteo() {
-  state.meteoSource = 'loading';
-  dom.statusBanner.textContent = 'Actualizando pronóstico desde Open-Meteo…';
-  const result = await fetchWeatherWithFallback(state.activeLocation);
-  state.hourlyRows = result.hourlyRows;
-  state.meteoSource = result.source;
-  recomputeDay();
-}
-
-async function selectLocation(loc) {
-  state.activeLocation = loc;
-  const isRiverOrFav = RIVERS.some((r) => r.id === loc.id) || state.favorites.some((f) => f.id === loc.id);
-  if (isRiverOrFav) state.customLocation = null;
-  rebuildLocationSelect();
-  updateFavButton();
-  renderSpecies();
-  mapAdapter.setMarkers(getAllSelectableLocations(), loc.id);
-  mapAdapter.focusPoint(loc.lat, loc.lng, { zoom: 12, temporary: !isRiverOrFav });
-  await refreshMeteo();
-}
-
-function setCustomPoint(lat, lng, label) {
-  const nearest = findNearestLocation(lat, lng, RIVERS);
-  const customRegime = dom.customRegimeSelect.value === 'estuary' ? 'estuary' : (nearest?.location?.regime || 'inland');
-  const loc = {
-    id: `custom-${lat.toFixed(4)}-${lng.toFixed(4)}`,
-    name: label || `Punto (${lat.toFixed(3)}, ${lng.toFixed(3)})`,
-    region: nearest?.location?.region || 'Personalizado',
-    regime: customRegime,
-    lat,
-    lng,
-    tidalPhaseOffsetMin: nearest?.location?.tidalPhaseOffsetMin || 0,
-    speciesIds: []
-  };
-  state.customLocation = loc;
-  dom.customRegimeSelect.value = customRegime;
-  state.activeLocation = loc;
-  rebuildLocationSelect();
-  updateFavButton();
-  renderSpecies();
-  mapAdapter.focusPoint(lat, lng, { zoom: 12, temporary: true, message: nearest ? `Cercano a ${nearest.location.name} (${nearest.distanceKm} km).` : 'Punto personalizado.' });
-  refreshMeteo();
-  return nearest;
-}
-
-async function handleGpsClick() {
-  const isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1';
-  if (!window.isSecureContext && !isLocal) {
-    dom.importMsg.textContent = 'GPS requiere HTTPS o localhost.';
+function renderLogbook() {
+  const entries = loadLogEntries();
+  logList.replaceChildren();
+  if (entries.length === 0) {
+    logList.appendChild(el('li', 'meta-text', 'Aún no hay salidas registradas en este dispositivo.'));
     return;
   }
+  for (const item of entries) {
+    const li = el('li', 'log-item');
+    const head = el('div', 'log-item-head');
+    const left = el('div');
+    left.appendChild(el('strong', '', `${item.place}`));
+    left.appendChild(el('div', 'meta-text', `${item.date} · ${item.time}${item.score !== null ? ` · ${item.score}%` : ''}`));
+
+    const delBtn = el('button', 'btn btn-outline', 'Borrar');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', () => {
+      const key = `log:${item.id}`;
+      if (!confirmDelete.tap(key)) {
+        delBtn.textContent = '¿Confirmar?';
+        delBtn.classList.add('btn-danger-confirm');
+        setTimeout(() => {
+          if (!confirmDelete.isArmed(key)) {
+            delBtn.textContent = 'Borrar';
+            delBtn.classList.remove('btn-danger-confirm');
+          }
+        }, 3100);
+        return;
+      }
+      removeLogEntry(item.id);
+      renderLogbook();
+    });
+
+    head.appendChild(left);
+    head.appendChild(delBtn);
+    li.appendChild(head);
+    const detail = `${item.species} (${item.count})${item.lure ? ` · ${item.lure}` : ''}${item.turbidity ? ` · agua ${item.turbidity}` : ''}`;
+    li.appendChild(el('div', '', detail));
+    if (item.notes) li.appendChild(el('p', 'meta-text', item.notes));
+    logList.appendChild(li);
+  }
+}
+
+function downloadFile(filename, content, mime) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function refreshWeather(loc) {
+  if (state.manualActive) {
+    setStatus('manual', formatFreshness(null, 'manual'));
+    rebuildDay(true);
+    return;
+  }
+
+  const cache = loadWeatherCache();
+  const cached = cache[loc.id];
+  if (cached && Array.isArray(cached.hourlyRows) && cached.hourlyRows.length > 0) {
+    state.hourlyRows = cached.hourlyRows;
+    state.weatherSource = 'cache';
+    state.fetchedAt = cached.updatedAt;
+    setStatus('cache', `${formatFreshness(cached.updatedAt, 'cache')} · actualizando...`);
+    rebuildDay(true);
+  } else {
+    setStatus('api', 'Consultando pronóstico Open-Meteo...');
+  }
+
+  const req = fetchCoord.start(5000);
+  try {
+    const res = await fetchWeatherWithFallback(loc, { timeoutMs: 5000, signal: req.signal });
+    if (!req.isCurrent()) return;
+    state.hourlyRows = res.hourlyRows || [];
+    state.weatherSource = res.source;
+    state.fetchedAt = res.updatedAt;
+    if (res.source === 'api') {
+      setStatus('api', `${formatFreshness(res.updatedAt, 'api')} · Open-Meteo`);
+    } else if (res.source === 'cache') {
+      setStatus('offline', formatFreshness(res.updatedAt, 'cache'));
+    } else {
+      setStatus('manual', 'Sin señal ni caché para este sector · usando valores manuales');
+    }
+    rebuildDay(true);
+  } finally {
+    req.cleanup();
+  }
+}
+
+async function handlePrefetch() {
+  btnPrefetch.disabled = true;
+  const targetsMap = new Map();
+  targetsMap.set(state.location.id, state.location);
+  for (const f of state.favorites) targetsMap.set(f.id, f);
+  for (const r of RIVERS) {
+    if (targetsMap.size >= 5) break;
+    targetsMap.set(r.id, r);
+  }
+  const targets = [...targetsMap.values()];
+  setStatus('api', `Descargando 0/${targets.length} sectores...`);
+
+  const summary = await prefetchSectors(
+    targets,
+    async (loc) => {
+      const res = await fetchWeatherWithFallback(loc, { timeoutMs: 6000 });
+      if (res.source !== 'api') throw new Error('sin señal');
+    },
+    (p) => setStatus('api', `Descargando ${p.done}/${p.total}: ${p.currentName}`)
+  );
+
+  btnPrefetch.disabled = false;
+  if (summary.ok === summary.total) {
+    setStatus('api', `${summary.ok}/${summary.total} sectores listos sin señal`);
+  } else if (summary.ok > 0) {
+    setStatus('offline', `${summary.ok}/${summary.total} descargados (${summary.failed} sin señal)`);
+  } else {
+    setStatus('offline', 'Sin señal para descargar sectores ahora');
+  }
+}
+
+function selectLocation(loc, opts = {}) {
+  state.location = loc;
+  const isCustom = isCustomLocation(loc);
+  customRegimeWrap.hidden = !isCustom;
+  customRegime.value = loc.regime === 'estuary' ? 'estuary' : 'inland';
+
+  syncLocationSelect();
+  syncFavButton();
+  syncMapQuickLinks(loc);
+  saveSessionState({ locationId: loc.id, customLocation: isCustom ? loc : null });
+
+  if (state.mapOpen && mapAdapter) {
+    mapAdapter.setMarkers(getAllLocations(), loc.id);
+    mapAdapter.focusPoint(loc.lat, loc.lng, { zoom: 12, temporary: isCustom });
+  }
+  if (!opts.skipFetch) refreshWeather(loc);
+  else rebuildDay(true);
+}
+
+function handleGpsClick() {
   if (!navigator.geolocation) {
-    dom.importMsg.textContent = 'Geolocalización no disponible en este navegador.';
+    setStatus('offline', 'GPS no disponible en este navegador.');
     return;
   }
-  dom.importMsg.textContent = 'Solicitando ubicación GPS…';
+  setStatus('api', 'Buscando señal GPS satelital...');
   navigator.geolocation.getCurrentPosition(
     (pos) => {
-      const { latitude, longitude } = pos.coords;
-      const nearest = setCustomPoint(latitude, longitude, 'Mi ubicación GPS');
-      dom.importMsg.textContent = nearest
-        ? `GPS fijado. Sector más cercano: ${nearest.location.name} (${nearest.distanceKm} km).`
-        : 'GPS fijado correctamente.';
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      const nearest = findNearestLocation(lat, lng, getAllLocations());
+      if (nearest && nearest.distanceKm <= 15) {
+        selectLocation(nearest.location);
+        setStatus('api', `GPS cerca de ${nearest.location.name} (${nearest.distanceKm} km)`);
+      } else {
+        selectLocation({
+          id: `custom-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+          name: `Punto GPS (${lat.toFixed(3)}, ${lng.toFixed(3)})`,
+          region: 'GPS',
+          commune: 'Ubicación actual',
+          regime: customRegime.value === 'estuary' ? 'estuary' : 'inland',
+          lat,
+          lng,
+          tidalPhaseOffsetMin: 0,
+          speciesIds: []
+        });
+      }
     },
-    () => {
-      dom.importMsg.textContent = 'No se pudo obtener ubicación GPS (revisa permisos).';
-    },
-    { enableHighAccuracy: false, timeout: 8000 }
+    () => setStatus('offline', 'No se pudo obtener GPS (revisa permisos o señal al aire libre).'),
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
   );
 }
 
-function registerServiceWorker() {
+function registerSw() {
   if (!('serviceWorker' in navigator)) return;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    window.location.reload();
+  });
   navigator.serviceWorker.register('./sw.js').then((reg) => {
     if (reg.waiting) {
       state.waitingWorker = reg.waiting;
-      dom.updateBanner.hidden = false;
+      updateBanner.hidden = false;
     }
     reg.addEventListener('updatefound', () => {
-      const installing = reg.installing;
-      if (!installing) return;
-      installing.addEventListener('statechange', () => {
-        if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-          state.waitingWorker = installing;
-          dom.updateBanner.hidden = false;
+      const nw = reg.installing;
+      if (!nw) return;
+      nw.addEventListener('statechange', () => {
+        if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+          state.waitingWorker = nw;
+          updateBanner.hidden = false;
         }
       });
     });
-  }).catch(() => {});
-
-  let refreshing = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (refreshing) return;
-    refreshing = true;
-    location.reload();
-  });
-}
-
-function applyContrast(high) {
-  document.documentElement.dataset.contrast = high ? 'high' : 'normal';
-  dom.btnContrast.setAttribute('aria-pressed', String(high));
-  try { localStorage.setItem(CONTRAST_KEY, high ? 'high' : 'normal'); } catch { /* noop */ }
-  if (state.daySeries) chart.renderCurve(state.daySeries, state.slotIndex);
-}
-
-function checkMidnightRollover() {
-  const nowKey = getChileDayKey();
-  if (nowKey !== state.todayKey) {
-    state.todayKey = nowKey;
-    recomputeDay();
-  }
+  }).catch(() => { /* noop */ });
 }
 
 function init() {
-  buildFactorPool();
-  const savedContrast = (() => { try { return localStorage.getItem(CONTRAST_KEY) === 'high'; } catch { return false; } })();
-  if (savedContrast) applyContrast(true);
+  if (navigator.storage && typeof navigator.storage.persist === 'function') {
+    navigator.storage.persist().catch(() => {});
+  }
 
-  const now = new Date();
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'America/Santiago',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).formatToParts(now);
-  const hh = Number(parts.find((p) => p.type === 'hour')?.value || 7);
-  const mm = Number(parts.find((p) => p.type === 'minute')?.value || 0);
-  state.slotIndex = Math.min(95, hh * 4 + Math.floor(mm / 15));
-  dom.slotSlider.value = String(state.slotIndex);
+  for (const sp of SPECIES) {
+    const opt = document.createElement('option');
+    opt.value = sp.name;
+    speciesDatalist.appendChild(opt);
+  }
 
-  dom.btnContrast.addEventListener('click', () => applyContrast(document.documentElement.dataset.contrast !== 'high'));
-  dom.btnUpdateSw.addEventListener('click', () => {
+  chart = createActivityChart(activityChart, (idx) => {
+    timeSlider.value = String(idx);
+    renderSlot(idx, false);
+  });
+
+  mapAdapter = createMapAdapter(mapContainer, {
+    fallbackEl: mapFallback,
+    fallbackMsgEl: mapFallbackMsg,
+    coordsEl: mapCoords,
+    gmapsLinkEl: mapGmapsLink,
+    onMarkerSelect: (item) => selectLocation(item)
+  });
+  mapAdapter.onPickLocation(({ lat, lng }) => {
+    selectLocation({
+      id: `custom-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+      name: `Punto mapa (${lat.toFixed(3)}, ${lng.toFixed(3)})`,
+      region: 'Mapa',
+      commune: 'Punto elegido',
+      regime: customRegime.value === 'estuary' ? 'estuary' : 'inland',
+      lat,
+      lng,
+      tidalPhaseOffsetMin: 0,
+      speciesIds: []
+    });
+  });
+
+  btnMenu.addEventListener('click', () => openSidebar(!sidebar.classList.contains('is-open')));
+  btnCloseSidebar.addEventListener('click', () => openSidebar(false));
+  sidebarBackdrop.addEventListener('click', () => openSidebar(false));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') openSidebar(false); });
+  for (const btn of document.querySelectorAll('.nav-btn')) {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  }
+
+  btnContrast.addEventListener('click', () => setContrast(document.documentElement.dataset.contrast !== 'high'));
+  btnSwUpdate.addEventListener('click', () => {
     if (state.waitingWorker) state.waitingWorker.postMessage({ type: 'SKIP_WAITING' });
   });
-  dom.btnDismissSw.addEventListener('click', () => { dom.updateBanner.hidden = true; });
+  btnPrefetch.addEventListener('click', handlePrefetch);
+  btnGps.addEventListener('click', handleGpsClick);
+  btnMapToggle.addEventListener('click', () => toggleMap());
 
-  dom.locationSelect.addEventListener('change', () => {
-    const found = getAllSelectableLocations().find((l) => l.id === dom.locationSelect.value);
+  locationSelect.addEventListener('change', () => {
+    const found = getAllLocations().find((l) => l.id === locationSelect.value);
     if (found) selectLocation(found);
   });
-  dom.btnGps.addEventListener('click', handleGpsClick);
-  dom.btnRefreshMeteo.addEventListener('click', () => {
-    state.useManualOnly = false;
-    refreshMeteo();
+
+  customRegime.addEventListener('change', () => {
+    state.location = { ...state.location, regime: customRegime.value === 'estuary' ? 'estuary' : 'inland' };
+    saveSessionState({ customLocation: isCustomLocation(state.location) ? state.location : null });
+    syncMapQuickLinks(state.location);
+    rebuildDay(true);
   });
 
-  dom.customRegimeSelect.addEventListener('change', () => {
-    const nextRegime = dom.customRegimeSelect.value === 'estuary' ? 'estuary' : 'inland';
-    if (state.customLocation) {
-      state.customLocation.regime = nextRegime;
-      state.activeLocation = state.customLocation;
-      renderSpecies();
-      recomputeDay();
-    }
-  });
-
-  dom.btnFavToggle.addEventListener('click', () => {
-    const existing = state.favorites.some((f) => f.id === state.activeLocation.id);
-    if (existing) {
-      state.favorites = removeFavorite(state.activeLocation.id);
+  btnFavToggle.addEventListener('click', () => {
+    if (isFavorite(state.location.id)) {
+      state.favorites = removeFavorite(state.location.id);
     } else {
-      state.favorites = saveFavorite(state.activeLocation);
+      state.favorites = saveFavorite(state.location);
     }
-    rebuildLocationSelect();
-    renderFavoritesList();
-    updateFavButton();
-    mapAdapter.setMarkers(getAllSelectableLocations(), state.activeLocation.id);
+    syncLocationSelect();
+    syncFavButton();
+    renderFavorites();
   });
 
-  dom.importForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const res = parseLocationInput(dom.importInput.value);
-    if (!res.ok) {
-      dom.importMsg.textContent = res.message;
-      return;
-    }
-    const nearest = setCustomPoint(res.lat, res.lng);
-    dom.importMsg.textContent = nearest
-      ? `Punto fijado (${res.lat.toFixed(4)}, ${res.lng.toFixed(4)}). Más cercano: ${nearest.location.name} (${nearest.distanceKm} km).`
-      : `Punto fijado (${res.lat.toFixed(4)}, ${res.lng.toFixed(4)}).`;
+  btnCopyCoords.addEventListener('click', async () => {
+    const txt = mapCoords.textContent;
+    try { await navigator.clipboard.writeText(txt); btnCopyCoords.textContent = 'Copiado'; }
+    catch { btnCopyCoords.textContent = 'Listo'; }
+    setTimeout(() => { btnCopyCoords.textContent = 'Copiar'; }, 1600);
   });
 
-  dom.btnPrevDay.addEventListener('click', () => {
-    if (state.dayOffset > 0) { state.dayOffset -= 1; recomputeDay(); }
+  btnDayPrev.addEventListener('click', () => { state.dayKey = shiftDayKey(state.dayKey, -1); rebuildDay(false); });
+  btnDayNext.addEventListener('click', () => { state.dayKey = shiftDayKey(state.dayKey, 1); rebuildDay(false); });
+  btnDayToday.addEventListener('click', () => { state.dayKey = todayKey; rebuildDay(false); });
+  timeSlider.addEventListener('input', () => {
+    const idx = Number(timeSlider.value);
+    if (chart) chart.setActiveSlot(idx);
+    renderSlot(idx, false);
   });
-  dom.btnNextDay.addEventListener('click', () => {
-    if (state.dayOffset < 13) { state.dayOffset += 1; recomputeDay(); }
-  });
-  dom.btnToday.addEventListener('click', () => { state.dayOffset = 0; recomputeDay(); });
-
-  dom.slotSlider.addEventListener('input', () => {
-    state.slotIndex = Number(dom.slotSlider.value);
-    updateActiveSlotUI();
-  });
-  dom.tideOverrideSelect.addEventListener('change', () => {
-    state.tideOverride = dom.tideOverrideSelect.value;
-    recomputeDay();
+  tideOverride.addEventListener('change', () => {
+    state.tideOverride = tideOverride.value;
+    rebuildDay(true);
   });
 
-  dom.manualForm.addEventListener('submit', (e) => {
-    e.preventDefault();
+  btnManualApply.addEventListener('click', () => {
     state.manual = normalizeManualConditions({
-      windKmh: dom.manualWind.value,
-      pressureHpa: dom.manualPressure.value,
-      cloudCoverPct: dom.manualCloud.value,
-      tempC: dom.manualTemp.value,
-      rain24h: dom.manualRain24.value,
-      rain72h: dom.manualRain72.value,
-      turbidity: dom.manualTurbidity.value,
-      turbidityOverride: true
+      tempC: mTemp.value, windKmh: mWind.value, pressureHpa: mPressure.value,
+      cloudCoverPct: mClouds.value, rain24h: mRain24.value, rain72h: mRain72.value,
+      turbidity: mTurbidity.value, turbidityOverride: true
     });
-    dom.manualRain72.value = String(state.manual.rain72h);
-    state.useManualOnly = true;
-    dom.manualNote.textContent = `Aplicado (lluvia 24/72 h ajustada a ${state.manual.rain24h}/${state.manual.rain72h} mm).`;
-    recomputeDay();
+    state.manualActive = true;
+    saveSessionState({ manual: state.manual, manualActive: true });
+    setStatus('manual', formatFreshness(null, 'manual'));
+    rebuildDay(true);
   });
 
-  dom.btnManualClear.addEventListener('click', () => {
-    state.useManualOnly = false;
-    state.manual.turbidityOverride = false;
-    dom.manualNote.textContent = 'Volviendo a datos de Open-Meteo / caché.';
-    recomputeDay();
+  btnManualClear.addEventListener('click', () => {
+    state.manualActive = false;
+    saveSessionState({ manualActive: false });
+    refreshWeather(state.location);
   });
 
-  dom.btnCopyCoords.addEventListener('click', async () => {
-    const txt = dom.mapCoords.textContent;
+  btnImport.addEventListener('click', () => {
+    const parsed = parseLocationInput(importInput.value);
+    if (!parsed.ok) { importMsg.textContent = parsed.message; return; }
+    importMsg.textContent = `Coordenadas importadas (${parsed.lat.toFixed(4)}, ${parsed.lng.toFixed(4)}).`;
+    importInput.value = '';
+    selectLocation({
+      id: `custom-${parsed.lat.toFixed(4)}-${parsed.lng.toFixed(4)}`,
+      name: `Punto importado (${parsed.lat.toFixed(3)}, ${parsed.lng.toFixed(3)})`,
+      region: 'Importado',
+      commune: 'Enlace Google Maps',
+      regime: customRegime.value === 'estuary' ? 'estuary' : 'inland',
+      lat: parsed.lat,
+      lng: parsed.lng,
+      tidalPhaseOffsetMin: 0,
+      speciesIds: []
+    });
+  });
+
+  logForm.addEventListener('submit', (e) => {
+    e.preventDefault();
     try {
-      await navigator.clipboard.writeText(txt);
-      dom.btnCopyCoords.textContent = 'Copiado';
-      setTimeout(() => { dom.btnCopyCoords.textContent = 'Copiar coords'; }, 1500);
-    } catch {
-      dom.btnCopyCoords.textContent = 'Selecciona y copia';
+      addLogEntry({
+        date: logDate.value, time: logTime.value, place: logPlace.value,
+        species: logSpecies.value, count: logCount.value, lure: logLure.value,
+        turbidity: logTurbidity.value, score: logScore.value, notes: logNotes.value
+      });
+      logNotes.value = '';
+      logFeedback.textContent = 'Registro guardado.';
+      renderLogbook();
+      setTimeout(() => { logFeedback.textContent = ''; }, 2400);
+    } catch (err) {
+      logFeedback.textContent = err.message;
     }
   });
 
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkMidnightRollover();
+  btnLogCsv.addEventListener('click', () => {
+    downloadFile(`mareapesca-bitacora-${todayKey}.csv`, exportLogCsv(loadLogEntries()), 'text/csv;charset=utf-8');
   });
-  window.addEventListener('focus', checkMidnightRollover);
-
-  mapAdapter.onPickLocation(({ lat, lng }) => {
-    setCustomPoint(lat, lng, `Mapa (${lat.toFixed(3)}, ${lng.toFixed(3)})`);
+  btnLogJson.addEventListener('click', () => {
+    downloadFile(`mareapesca-respaldo-${todayKey}.json`, exportLogJson(loadLogEntries()), 'application/json;charset=utf-8');
   });
-  mapAdapter.init({ center: [state.activeLocation.lat, state.activeLocation.lng], zoom: 9 });
-  mapAdapter.setMarkers(getAllSelectableLocations(), state.activeLocation.id);
+  btnLogImport.addEventListener('click', () => logImportFile.click());
+  logImportFile.addEventListener('change', async () => {
+    const file = logImportFile.files?.[0];
+    if (!file) return;
+    try {
+      const res = importLogJson(await file.text());
+      logFeedback.textContent = `Importados ${res.added} registros (${res.total} total).`;
+      renderLogbook();
+    } catch (err) {
+      logFeedback.textContent = err.message;
+    }
+    logImportFile.value = '';
+  });
 
-  rebuildLocationSelect();
-  renderFavoritesList();
-  updateFavButton();
-  renderSpecies();
-  refreshMeteo();
-  registerServiceWorker();
+  window.addEventListener('online', () => {
+    if (!state.manualActive && (!state.fetchedAt || Date.now() - state.fetchedAt > 1800000)) {
+      refreshWeather(state.location);
+    }
+  });
+
+  const savedContrast = (() => { try { return localStorage.getItem(CONTRAST_KEY); } catch { return 'normal'; } })();
+  setContrast(savedContrast === 'high');
+
+  const sess = loadSessionState();
+  if (sess.manual) {
+    state.manual = normalizeManualConditions(sess.manual);
+    mTemp.value = state.manual.tempC;
+    mWind.value = state.manual.windKmh;
+    mPressure.value = state.manual.pressureHpa;
+    mClouds.value = state.manual.cloudCoverPct;
+    mRain24.value = state.manual.rain24h;
+    mRain72.value = state.manual.rain72h;
+    mTurbidity.value = state.manual.turbidity;
+  }
+  state.manualActive = Boolean(sess.manualActive);
+
+  let initialLoc = state.location;
+  if (sess.customLocation && Number.isFinite(sess.customLocation.lat)) {
+    initialLoc = sess.customLocation;
+  } else if (sess.locationId) {
+    const found = getAllLocations().find((l) => l.id === sess.locationId);
+    if (found) initialLoc = found;
+  }
+
+  renderFavorites();
+  selectLocation(initialLoc);
+  if (sess.activeTab && sess.activeTab !== 'fishing') switchTab(sess.activeTab);
+  registerSw();
 }
 
 init();

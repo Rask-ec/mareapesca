@@ -17,9 +17,11 @@ test('manifest.json es JSON valido (sin BOM) con metadata PWA', () => {
 
 test('sw.js precachea Leaflet local y omite APIs externas y sw.js', () => {
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.match(sw, /mareapesca-shell-v2\.0\.3/);
+  assert.match(sw, /mareapesca-shell-v2\.1\.2/);
   assert.match(sw, /\.\/vendor\/leaflet\/leaflet\.js/);
   assert.match(sw, /\.\/vendor\/leaflet\/leaflet\.css/);
+  for (const k of ['rapala.jpg','palomar.jpg','clinch.jpg','uni-doble.jpg']) { assert.match(sw, new RegExp('assets/knots/' + k.replace('.', '\\.'))); }
+  for (const m of ['species-icons.js','knots-data.js','logbook.js','species-ranker.js','resilience.js']) { assert.match(sw, new RegExp(m.replace('.', '\\.'))); }
   assert.match(sw, /api\.open-meteo\.com/);
   assert.match(sw, /tile\.openstreetmap\.org/);
   assert.match(sw, /endsWith\('\/sw\.js'\)/);

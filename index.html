@@ -1,192 +1,239 @@
-<!doctype html>
-<html lang="es-CL">
+<!DOCTYPE html>
+<html lang="es-CL" data-contrast="normal">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b6e87">
-  <meta name="description" content="Estimación de actividad pesquera en ríos y desembocaduras de Biobío y Ñuble.">
-  <title>MareaPesca v2 — Biobío y Ñuble</title>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#1d2c36">
+  <title>MareaPesca — Ríos de Biobío y Ñuble</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="stylesheet" href="./vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <header class="app-header">
-    <div class="brand">
-      <img src="./icon.svg" alt="" width="36" height="36" class="brand-icon">
-      <div>
-        <h1>MareaPesca</h1>
-        <p class="subtitle">Biobío y Ñuble · Offline-first</p>
+  <div class="app-shell">
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+    <aside id="sidebar" class="sidebar" aria-label="Navegación principal">
+      <div class="sidebar-head">
+        <div class="sidebar-brand">
+          <img src="./icon.svg" alt="" class="brand-icon" width="36" height="36">
+          <span>MareaPesca</span>
+        </div>
+        <button id="btn-close-sidebar" type="button" class="menu-btn" aria-label="Cerrar menú">×</button>
       </div>
-    </div>
-    <button id="btn-contrast" type="button" class="btn btn-outline" aria-pressed="false">Alto contraste</button>
-  </header>
+      <nav class="nav-list" aria-label="Secciones">
+        <button type="button" class="nav-btn" data-tab="fishing" aria-current="page">
+          <span class="nav-title">Pesca y clima</span>
+          <span class="nav-sub">Ubicación, tiempo y especies</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="knots">
+          <span class="nav-title">Nudos de línea</span>
+          <span class="nav-sub">Rapala, Palomar, Clínica, Uni</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="logbook">
+          <span class="nav-title">Bitácora</span>
+          <span class="nav-sub">Lugar, fecha, capturas y notas</span>
+        </button>
+      </nav>
+      <div class="sidebar-footer">MareaPesca v2.1.2 · Modo sin señal</div>
+    </aside>
 
-  <div id="update-banner" class="banner banner-update" hidden>
-    <span>Nueva versión disponible de MareaPesca.</span>
-    <div class="banner-actions">
-      <button id="btn-update-sw" type="button" class="btn btn-primary">Actualizar</button>
-      <button id="btn-dismiss-sw" type="button" class="btn btn-outline">Después</button>
+    <div class="main-column">
+      <header class="app-header">
+        <div class="header-left">
+          <button id="btn-menu" type="button" class="menu-btn" aria-label="Abrir menú" aria-controls="sidebar" aria-expanded="false">☰</button>
+          <div class="brand">
+            <img src="./icon.svg" alt="" class="brand-icon" width="36" height="36">
+            <div>
+              <h1>MareaPesca</h1>
+              <p class="subtitle">Ríos de Biobío y Ñuble · Funciona sin señal</p>
+            </div>
+          </div>
+        </div>
+        <button id="btn-contrast" type="button" class="btn-header" aria-pressed="false" aria-label="Activar modo alto contraste para sol directo">Modo sol</button>
+      </header>
+
+      <div id="update-banner" class="banner" role="status" hidden>
+        <span>Nueva versión disponible de MareaPesca.</span>
+        <button id="btn-sw-update" type="button" class="btn btn-accent">Actualizar</button>
+      </div>
+
+      <div id="status-banner" class="status-banner" data-state="api" role="status" aria-live="polite">
+        <span id="status-text">Cargando pronóstico...</span>
+        <button id="btn-prefetch" type="button" class="link-btn">Descargar mis ríos</button>
+      </div>
+
+      <main class="container">
+        <section id="tab-fishing" class="tab-panel">
+          <section class="card" aria-labelledby="sector-heading">
+            <h2 id="sector-heading">Sector y ubicación</h2>
+            <select id="location-select" class="control" aria-label="Seleccionar sector o río"></select>
+            <div class="action-grid-3">
+              <button id="btn-gps" type="button" class="btn btn-primary">Usar GPS</button>
+              <button id="btn-map-toggle" type="button" class="btn btn-primary btn-map-toggle" aria-expanded="false" aria-controls="map-panel">Ver mapa</button>
+              <button id="btn-fav-toggle" type="button" class="btn btn-primary">Favorito</button>
+            </div>
+            <div id="custom-regime-wrap" class="field-row" hidden>
+              <label for="custom-regime" class="meta-text">Régimen del punto personalizado:</label>
+              <select id="custom-regime" class="control">
+                <option value="inland">Río interior (sin marea)</option>
+                <option value="estuary">Estuario / costa (con marea)</option>
+              </select>
+            </div>
+            <div class="sector-subbar">
+              <p id="sector-meta" class="meta-text"></p>
+              <a id="quick-gmaps-link" class="inline-link" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">Cómo llegar</a>
+            </div>
+            <div id="map-panel" class="map-panel" hidden>
+              <div id="map-fallback" class="map-fallback" hidden>
+                <span id="map-fallback-msg">Sin mapa visual: usa Cómo llegar o el pin GPS.</span>
+              </div>
+              <div id="map-container" class="map-box" aria-label="Mapa interactivo de sectores"></div>
+              <div class="map-footer">
+                <code id="map-coords" class="coords-code">--</code>
+                <div class="field-row" style="margin-top:0">
+                  <button id="btn-copy-coords" type="button" class="btn btn-outline">Copiar</button>
+                  <a id="map-gmaps-link" class="btn btn-primary" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">Cómo llegar</a>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card card-hero" aria-labelledby="score-heading">
+            <div class="day-nav">
+              <button id="btn-day-prev" type="button" class="btn btn-outline" aria-label="Día anterior">◀</button>
+              <div class="day-center">
+                <span id="day-label" class="day-label">--</span>
+                <button id="btn-day-today" type="button" class="link-btn">Volver a hoy</button>
+              </div>
+              <button id="btn-day-next" type="button" class="btn btn-outline" aria-label="Día siguiente">▶</button>
+            </div>
+            <h2 id="score-heading" class="meta-text" style="margin-bottom:0.25rem">Actividad estimada</h2>
+            <div class="score-row">
+              <span><span id="score-value" class="score-main">--</span><span class="score-unit">%</span></span>
+              <span id="score-badge" class="badge badge-media">--</span>
+              <span id="slot-time-label" class="slot-time">--:--</span>
+            </div>
+            <p id="slot-summary" class="meta-text"></p>
+            <div id="sun-pressure-chips" class="chips-row"></div>
+            <ul id="warnings-list" class="warnings-list" hidden></ul>
+            <div class="chart-wrap">
+              <svg id="activity-chart" viewBox="0 0 420 220" role="img" aria-label="Curva de actividad pesquera 24 horas"></svg>
+            </div>
+            <input id="time-slider" class="slider" type="range" min="0" max="95" step="1" value="0" aria-label="Elegir hora del día en tramos de 15 minutos">
+            <h3>Ventanas óptimas (≥ 68%)</h3>
+            <div id="windows-list" class="windows-list"></div>
+            <div id="tide-override-wrap" class="field-row" hidden>
+              <label for="tide-override" class="meta-text">Ajuste de marea:</label>
+              <select id="tide-override" class="control">
+                <option value="auto">Automática (referencial)</option>
+                <option value="subiendo">Subiendo (repunte)</option>
+                <option value="pleamar">Pleamar (llena)</option>
+                <option value="bajando">Bajando (vaciante)</option>
+                <option value="bajamar">Bajamar (seca)</option>
+              </select>
+              <p id="shoa-note" class="meta-text">Marea referencial: no reemplaza las tablas oficiales del SHOA.</p>
+            </div>
+            <h3>Desglose de factores</h3>
+            <div id="factors-list" class="factors-list"></div>
+          </section>
+
+          <section class="card" aria-labelledby="species-heading">
+            <h2 id="species-heading">Especies probables ahora</h2>
+            <div id="species-context-chips" class="chips-row"></div>
+            <p id="species-flood-note" class="warnings-list" hidden></p>
+            <ul id="species-list" class="species-list"></ul>
+            <p class="sernapesca-note">Orientación referencial basada en aire, luz, turbidez y marea. Verifica licencia y veda vigente en SERNAPESCA y devuelve con cuidado las especies nativas.</p>
+          </section>
+
+          <section class="card" aria-labelledby="forecast-heading">
+            <h2 id="forecast-heading">Pronóstico 5 días</h2>
+            <div id="forecast-grid" class="forecast-grid"></div>
+          </section>
+
+          <details id="manual-details" class="card">
+            <summary id="manual-heading">Ingresar clima y agua a mano</summary>
+            <div class="form-grid">
+              <label class="field-group">Temp. aire (°C)<input id="m-temp" class="control" type="number" inputmode="decimal" step="0.5" value="18"></label>
+              <label class="field-group">Viento (km/h)<input id="m-wind" class="control" type="number" inputmode="decimal" step="1" value="10"></label>
+              <label class="field-group">Presión (hPa)<input id="m-pressure" class="control" type="number" inputmode="decimal" step="1" value="1016"></label>
+              <label class="field-group">Nubosidad (%)<input id="m-clouds" class="control" type="number" inputmode="decimal" step="5" value="35"></label>
+              <label class="field-group">Lluvia 24 h (mm)<input id="m-rain24" class="control" type="number" inputmode="decimal" step="0.5" value="0"></label>
+              <label class="field-group">Lluvia 72 h (mm)<input id="m-rain72" class="control" type="number" inputmode="decimal" step="0.5" value="0"></label>
+              <label class="field-group">Turbidez observada
+                <select id="m-turbidity" class="control">
+                  <option value="clara">Clara</option>
+                  <option value="levemente-turbia">Levemente turbia</option>
+                  <option value="turbia">Turbia</option>
+                </select>
+              </label>
+            </div>
+            <div class="field-row">
+              <button id="btn-manual-apply" type="button" class="btn btn-accent">Calcular con estos datos</button>
+              <button id="btn-manual-clear" type="button" class="btn btn-outline">Volver al pronóstico</button>
+            </div>
+          </details>
+
+          <details id="places-details" class="card">
+            <summary>Importar enlace y favoritos guardados</summary>
+            <div class="field-row">
+              <input id="import-input" class="control" type="text" placeholder="URL larga de Google Maps o -37.0439, -72.9278" aria-label="Pegar enlace largo de Google Maps o coordenadas">
+              <button id="btn-import" type="button" class="btn btn-primary">Importar punto</button>
+            </div>
+            <p id="import-msg" class="meta-text" role="status" style="margin-top:0.4rem"></p>
+            <h3>Favoritos guardados</h3>
+            <ul id="favorites-list" class="fav-list"></ul>
+          </details>
+        </section>
+
+        <section id="tab-knots" class="tab-panel" hidden>
+          <section class="card" aria-labelledby="knots-heading">
+            <h2 id="knots-heading">Nudos de línea (sin señal)</h2>
+            <div id="knot-tabs" class="knot-tabs" role="group" aria-label="Elegir nudo"></div>
+            <div id="knot-detail"></div>
+          </section>
+        </section>
+
+        <section id="tab-logbook" class="tab-panel" hidden>
+          <section class="card" aria-labelledby="log-heading">
+            <h2 id="log-heading">Registrar salida en bitácora</h2>
+            <form id="log-form">
+              <div class="form-grid">
+                <label class="field-group">Fecha<input id="log-date" class="control" type="date" required></label>
+                <label class="field-group">Hora<input id="log-time" class="control" type="time" value="07:00"></label>
+                <label class="field-group">Lugar / sector<input id="log-place" class="control" type="text" maxlength="70" required></label>
+                <label class="field-group">Especie<input id="log-species" class="control" type="text" list="species-datalist" placeholder="Ej: Trucha arcoíris"></label>
+                <label class="field-group">Capturas<input id="log-count" class="control" type="number" inputmode="numeric" min="0" max="999" value="1"></label>
+                <label class="field-group">Señuelo / carnada<input id="log-lure" class="control" type="text" maxlength="60" placeholder="Cucharilla, vinilo..."></label>
+                <label class="field-group">Turbidez<input id="log-turbidity" class="control" type="text" maxlength="24"></label>
+                <label class="field-group">Puntaje (%)<input id="log-score" class="control" type="number" inputmode="numeric" min="0" max="100"></label>
+              </div>
+              <label class="field-group" style="margin-top:0.55rem">Notas de terreno<textarea id="log-notes" class="control" rows="2" maxlength="280" placeholder="Pozón, altura de agua, piques perdidos..."></textarea></label>
+              <div class="field-row">
+                <button id="btn-log-save" type="submit" class="btn btn-accent">Guardar registro</button>
+                <span id="log-feedback" class="meta-text" role="status"></span>
+              </div>
+            </form>
+            <datalist id="species-datalist"></datalist>
+          </section>
+
+          <section class="card" aria-labelledby="log-history-heading">
+            <h2 id="log-history-heading">Historial guardado</h2>
+            <div class="field-row" style="margin-top:0">
+              <button id="btn-log-csv" type="button" class="btn btn-primary">Exportar CSV</button>
+              <button id="btn-log-json" type="button" class="btn btn-outline">Respaldo JSON</button>
+              <button id="btn-log-import" type="button" class="btn btn-outline">Importar JSON</button>
+              <input id="log-import-file" type="file" accept="application/json,.json" hidden>
+            </div>
+            <ul id="log-list" class="log-list"></ul>
+          </section>
+        </section>
+      </main>
+
+      <footer class="app-footer">MareaPesca v2.1.2 · Clima de Open-Meteo (presión al nivel del mar).</footer>
     </div>
   </div>
-
-  <div id="status-banner" class="banner banner-info" role="status" aria-live="polite">
-    Cargando datos locales…
-  </div>
-
-  <main class="container">
-    <section class="card" aria-labelledby="loc-heading">
-      <h2 id="loc-heading">Sector y ubicación</h2>
-      <div class="field-row">
-        <label for="location-select" class="sr-only">Seleccionar río o sector</label>
-        <select id="location-select" class="control"></select>
-        <button id="btn-fav-toggle" type="button" class="btn btn-outline" aria-pressed="false">Guardar</button>
-      </div>
-      <div class="field-row">
-        <button id="btn-gps" type="button" class="btn btn-primary">Usar GPS</button>
-        <button id="btn-refresh-meteo" type="button" class="btn btn-outline">Actualizar clima</button>
-      </div>
-      <div id="custom-regime-wrap" class="field-row" hidden>
-        <label for="custom-regime-select">Régimen del punto personalizado:</label>
-        <select id="custom-regime-select" class="control">
-          <option value="inland">Río interior (sin marea)</option>
-          <option value="estuary">Estuario / desembocadura (con marea)</option>
-        </select>
-      </div>
-      <p id="location-meta" class="meta-text"></p>
-      <p id="meteo-source-label" class="meta-text"></p>
-
-      <details class="sub-panel">
-        <summary>Importar enlace o coordenadas de Google Maps</summary>
-        <form id="import-form" class="stack">
-          <label for="import-input" class="small-label">Pega coordenadas (ej. -37.0439, -72.9278) o URL larga de Google Maps:</label>
-          <input id="import-input" type="text" class="control" placeholder="https://www.google.com/maps/place/... o -37.04, -72.93" autocomplete="off">
-          <button type="submit" class="btn btn-primary">Fijar punto</button>
-          <p id="import-msg" class="meta-text" role="status"></p>
-        </form>
-      </details>
-
-      <div class="fav-section">
-        <h3>Favoritos guardados</h3>
-        <ul id="fav-list" class="fav-list"></ul>
-      </div>
-    </section>
-
-    <section class="card" aria-labelledby="score-heading">
-      <div class="day-nav">
-        <button id="btn-prev-day" type="button" class="btn btn-outline" aria-label="Día anterior">◀</button>
-        <div class="day-center">
-          <h2 id="day-label">Hoy</h2>
-          <button id="btn-today" type="button" class="btn-link">Ir a hoy</button>
-        </div>
-        <button id="btn-next-day" type="button" class="btn btn-outline" aria-label="Día siguiente">▶</button>
-      </div>
-
-      <div class="score-hero">
-        <div class="score-main">
-          <span id="score-value" class="score-number">--</span>
-          <span class="score-unit">%</span>
-        </div>
-        <div class="score-meta">
-          <div class="score-line">
-            <h3 id="score-heading" class="sr-only">Actividad estimada</h3>
-            <span id="score-badge" class="badge">--</span>
-            <span id="slot-time" class="slot-time">00:00</span>
-          </div>
-          <p id="tide-status" class="meta-text"></p>
-          <p id="river-status" class="meta-text"></p>
-        </div>
-      </div>
-
-      <div id="tide-override-wrap" class="field-row" hidden>
-        <label for="tide-override-select">Ajuste marea (solo estuarios):</label>
-        <select id="tide-override-select" class="control">
-          <option value="auto">Automática (armónica ref.)</option>
-          <option value="subiendo">Subiendo</option>
-          <option value="pleamar">Pleamar</option>
-          <option value="bajando">Bajando</option>
-          <option value="bajamar">Bajamar</option>
-        </select>
-      </div>
-
-      <p id="shoa-note" class="note-box" hidden>
-        Estimación armónica referencial: no reemplaza las tablas oficiales de mareas de SHOA.
-      </p>
-      <ul id="warnings-list" class="warnings-list"></ul>
-
-      <div class="chart-wrap">
-        <svg id="activity-chart" class="activity-chart" viewBox="0 0 640 220" role="img" aria-label="Curva de actividad pesquera de 24 horas en tramos de 15 minutos"></svg>
-        <label for="slot-slider" class="sr-only">Hora del día en pasos de 15 minutos</label>
-        <input id="slot-slider" type="range" min="0" max="95" value="28" class="slider">
-      </div>
-
-      <div class="windows-wrap">
-        <h3>Ventanas óptimas (≥ 68%)</h3>
-        <div id="windows-list" class="pill-list"></div>
-      </div>
-
-      <div class="factors-wrap">
-        <h3>Factores del puntaje</h3>
-        <div id="factors-list" class="factors-list"></div>
-      </div>
-    </section>
-
-    <section class="card" aria-labelledby="map-heading">
-      <h2 id="map-heading">Mapa del sector</h2>
-      <div id="map-container" class="map-box" aria-label="Mapa interactivo de sectores"></div>
-      <div id="map-fallback" class="fallback-box" hidden>
-        <p id="map-fallback-msg">Sin mosaicos de mapa disponibles offline. Puedes copiar las coordenadas o abrir la app nativa de Google Maps.</p>
-        <div class="field-row">
-          <code id="map-coords" class="coords-code">--</code>
-          <button id="btn-copy-coords" type="button" class="btn btn-outline">Copiar coords</button>
-          <a id="map-gmaps-link" class="btn btn-primary" href="https://www.google.com/maps" target="_blank" rel="noopener noreferrer">Cómo llegar</a>
-        </div>
-      </div>
-    </section>
-
-    <section class="card" aria-labelledby="manual-heading">
-      <details id="manual-panel">
-        <summary id="manual-heading">Modo respaldo manual (clima, lluvia 24/72 h y turbidez)</summary>
-        <form id="manual-form" class="manual-grid">
-          <label>Viento (km/h)<input id="manual-wind" type="number" min="0" max="120" step="1" class="control" value="10"></label>
-          <label>Presión (hPa)<input id="manual-pressure" type="number" min="950" max="1050" step="1" class="control" value="1016"></label>
-          <label>Nubosidad (%)<input id="manual-cloud" type="number" min="0" max="100" step="5" class="control" value="35"></label>
-          <label>Temp. (°C)<input id="manual-temp" type="number" min="-5" max="45" step="0.5" class="control" value="18"></label>
-          <label>Lluvia 24 h (mm)<input id="manual-rain24" type="number" min="0" max="400" step="0.5" class="control" value="0"></label>
-          <label>Lluvia 72 h (mm)<input id="manual-rain72" type="number" min="0" max="800" step="0.5" class="control" value="0"></label>
-          <label class="full-col">Turbidez observada
-            <select id="manual-turbidity" class="control">
-              <option value="clara">Clara</option>
-              <option value="levemente-turbia">Levemente turbia</option>
-              <option value="turbia">Turbia / chocolate</option>
-            </select>
-          </label>
-          <div class="field-row full-col">
-            <button id="btn-manual-apply" type="submit" class="btn btn-primary">Aplicar respaldo manual</button>
-            <button id="btn-manual-clear" type="button" class="btn btn-outline">Usar pronóstico API</button>
-          </div>
-          <p id="manual-note" class="meta-text full-col"></p>
-        </form>
-      </details>
-    </section>
-
-    <section class="card" aria-labelledby="forecast-heading">
-      <h2 id="forecast-heading">Pronóstico 5 días</h2>
-      <div id="forecast-list" class="forecast-grid"></div>
-    </section>
-
-    <section class="card" aria-labelledby="species-heading">
-      <h2 id="species-heading">Especies frecuentes en el sector</h2>
-      <ul id="species-list" class="species-list"></ul>
-    </section>
-  </main>
-
-  <footer class="app-footer">
-    <p>MareaPesca v2.0.2 · Datos climáticos de Open-Meteo (presión a nivel del mar). Sin claves API incrustadas.</p>
-  </footer>
-
-  <script src="./vendor/leaflet/leaflet.js"></script>
+  <script src="./vendor/leaflet/leaflet.js" defer></script>
   <script type="module" src="./js/app.js"></script>
 </body>
 </html>
