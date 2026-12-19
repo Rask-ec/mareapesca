@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'mareapesca-shell-v2.1.2';
+const SHELL_CACHE = 'mareapesca-shell-v2.1.3';
 
 const SHELL_ASSETS = [
   './',
@@ -6,6 +6,9 @@ const SHELL_ASSETS = [
   './styles.css',
   './manifest.json',
   './icon.svg',
+  './assets/icon-192.png',
+  './assets/icon-512.png',
+  './assets/apple-touch-icon.png',
   './js/rivers-data.js',
   './js/engine.js',
   './js/chart.js',
