@@ -12,12 +12,12 @@ test('manifest.json es JSON valido (sin BOM) con metadata PWA', () => {
   const manifest = JSON.parse(raw);
   assert.equal(manifest.display, 'standalone');
   assert.equal(manifest.lang, 'es-CL');
-  assert.ok(manifest.icons.some((i) => i.src.includes('icon.svg')));
+  assert.ok(manifest.icons.some((i) => i.src.includes('icon-192.png')));
 });
 
 test('sw.js precachea Leaflet local y omite APIs externas y sw.js', () => {
   const sw = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
-  assert.match(sw, /mareapesca-shell-v2\.1\.3/);
+  assert.match(sw, /mareapesca-shell-v2\.1\.5/);
   assert.match(sw, /\.\/vendor\/leaflet\/leaflet\.js/);
   assert.match(sw, /\.\/vendor\/leaflet\/leaflet\.css/);
   for (const k of ['rapala.jpg','palomar.jpg','clinch.jpg','uni-doble.jpg']) { assert.match(sw, new RegExp('assets/knots/' + k.replace('.', '\\.'))); }
